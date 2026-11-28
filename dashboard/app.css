@@ -78,7 +78,7 @@ a { color: var(--accent); }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel); overflow: hidden; }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th, td { padding: var(--step-3) var(--step-3); border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+th, td { padding: var(--step-3) 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
 th { color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
 thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
 .formula-strip { border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); padding: var(--step-3) var(--step-4); margin-bottom: var(--step-4); display: grid; gap: var(--step-1); }
@@ -99,7 +99,7 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 8%
 .sub { color: var(--muted); font-size: 12px; }
 .pos { color: var(--accent); }
 .neg { color: var(--negative); }
-.bar { width: 120px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--border) 60%, var(--surface)); overflow: hidden; }
+.bar { width: 84px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--border) 60%, var(--surface)); overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--accent); }
 .implied { display: flex; align-items: center; gap: var(--step-2); }
 .status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -143,6 +143,9 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 8%
 .conf-high { background: #e2f2e9; color: #0c6247; }
 .conf-medium { background: #fdf0d7; color: #7a5410; }
 .conf-low { background: #eceff0; color: #5f6f67; }
+.verdict-FARM { background: #e2f2e9; color: #0c6247; }
+.verdict-THIN { background: #fdf0d7; color: #7a5410; }
+.verdict-SKIP { background: #f6e3e0; color: #8c2f24; }
 .method-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--step-4); }
 .method-item { border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--step-3) var(--step-4); }
 .method-item h3 { font-size: 14px; margin-bottom: var(--step-1); }
