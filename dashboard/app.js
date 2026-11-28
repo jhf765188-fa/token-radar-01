@@ -1,4 +1,4 @@
-// Token Radar (model radar-2): a plain static dashboard. It reads window.RADAR (written beside
+// Token Radar (model radar-3): a plain static dashboard. It reads window.RADAR (written beside
 // dashboard/ by main.ts) and renders the ranked board, filters, a per-protocol detail drawer with
 // the valuation breakdown and farm plan, a live-token reference table and the method in full.
 // No network: every byte it shows is in data.js.
@@ -40,17 +40,25 @@
     if (c.indexOf('liquid staking') >= 0 || c.indexOf('restak') >= 0 || c.indexOf('staking') >= 0 || c === 'yield' || c === 'farm') return 0.9;
     return 1;
   }
+  function depthOf(tvl) {
+    if (tvl >= M.depth_full_usd) return M.depth_full_factor;
+    if (tvl >= M.depth_mid_usd) return M.depth_mid_factor;
+    return M.depth_low_factor;
+  }
   function partsOf(row) {
     var growthPct = Math.min(M.growth_cap, Math.max(M.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
-    var growth = round4(1 + (growthPct / 100) * M.growth_weight);
+    var depth = depthOf(row.tvl_usd);
+    var growth = round4(1 + (growthPct / 100) * M.growth_weight * depth);
+    var momPct = Math.min(M.momentum_clamp, Math.max(-M.momentum_clamp, row.category_momentum_pct || 0));
+    var momentum = round4(1 + (momPct / 100) * M.momentum_weight);
     var age = row.age_days === null || row.age_days === undefined ? M.unknown_age_days : row.age_days;
     var maturity = round4(M.maturity_floor + (Math.min(Math.max(age, 0), M.maturity_days) / M.maturity_days) * M.maturity_range);
     var breadth = round4(1 + M.breadth_per_chain * (Math.min(Math.max(row.chains.length, 1), M.breadth_max_chains) - 1));
-    return { peer: row.peer_multiple, growth: growth, maturity: maturity, breadth: breadth, risk: riskOf(row.category) };
+    return { peer: row.peer_multiple, growth: growth, depth: depth, momentum: momentum, maturity: maturity, breadth: breadth, risk: riskOf(row.category) };
   }
   function impliedOf(row) {
     var p = partsOf(row);
-    return Math.max(1, Math.round(row.tvl_usd * p.peer * p.growth * p.maturity * p.breadth * p.risk));
+    return Math.max(1, Math.round(row.tvl_usd * p.peer * p.growth * p.momentum * p.maturity * p.breadth * p.risk));
   }
 
   function el(tag, attrs) {
@@ -215,13 +223,15 @@
   function methodSection() {
     return el('section', { 'class': 'panel model' },
       el('h2', { text: 'How the value is derived (model ' + DATA.model_version + ')' }),
-      el('p', { 'class': 'formula', text: 'implied = TVL x peer multiple x growth x maturity x breadth x risk' }),
+      el('p', { 'class': 'formula', text: 'implied = TVL x peer multiple x growth x momentum x maturity x breadth x risk' }),
       el('div', { 'class': 'method-grid' },
         methodItem('1 · Peer anchor', 'For each category, the median market-cap / TVL of the tokenised protocols in this snapshot (ratios clamped to 0.02-2.5), shrunk toward the global median of ' + DATA.global_multiple + 'x with a prior of 4 peers. A category with no tokenised peer uses the global median. Multiples are computed from the snapshot on every run; nothing is priced by name.'),
-        methodItem('2 · Growth', '1 + clamp(7-day TVL change, -40%, +60%) x 0.6. An unreported change is neutral and costs confidence instead of inventing momentum.'),
-        methodItem('3 · Maturity', '0.70 + 0.30 x min(age, 3 years) / 3 years. Years run with no token recorded is evidence of demand; an unknown listing date counts as 1 year and costs confidence.'),
-        methodItem('4 · Breadth and risk', 'Each extra chain up to five adds 4%. Bridge, leveraged, derivatives and basis categories are priced at 0.82x, staking-family categories at 0.90x and uncategorised protocols at 0.95x, for risks TVL alone hides.'),
-        methodItem('5 · Confidence', 'A separate score (0-7) for evidence thickness: TVL depth, known and long listing age, reported growth, at least 5 priced peers, at least 3 chains. High is 5+, medium 3-4, low under 3. Confidence never moves the value; it grades how much of it is evidence.'),
+        methodItem('2 · Peer range', 'The same peer ratios give a 25th and a 75th percentile per category, shrunk the same way. Each row\u2019s implied range runs its TVL through those two multiples with every other factor held fixed: the width of the range is the width of the peer evidence.'),
+        methodItem('3 · Growth, depth-dampened', '1 + clamp(7-day TVL change, -40%, +60%) x 0.6 x depth factor (1.0 at $500M+ TVL, 0.75 at $50M+, 0.5 below): a big week on thin TVL is noise, on deep TVL it is signal. An unreported change is neutral and costs confidence.'),
+        methodItem('4 · Category momentum', '1 + clamp(category median 7-day change, -20%, +20%) x 0.3, the median taken over every protocol in the category that reports one, tokenised or not, and neutral when fewer than 3 report. The category\u2019s tide, kept separate from the protocol\u2019s own week.'),
+        methodItem('5 · Maturity', '0.70 + 0.30 x min(age, 3 years) / 3 years. Years run with no token recorded is evidence of demand; an unknown listing date counts as 1 year and costs confidence.'),
+        methodItem('6 · Breadth and risk', 'Each extra chain up to five adds 4%. Bridge, leveraged, derivatives and basis categories are priced at 0.82x, staking-family categories at 0.90x and uncategorised protocols at 0.95x, for risks TVL alone hides.'),
+        methodItem('7 · Confidence', 'A separate score (0-8) for evidence thickness: TVL depth, known and long listing age, reported growth, at least 5 priced peers, at least 3 chains, and a category momentum backed by at least 3 reporters. High is 5+, medium 3-4, low under 3. Confidence never moves the value; it grades how much of it is evidence.'),
         methodItem('Coverage', DATA.board_size + ' protocols ranked: all ' + DATA.watchlist_size + ' watchlist protocols (TVL at or above ' + fmtUsd(DATA.floor_usd) + ', no token recorded) plus ' + DATA.early_size + ' early protocols below the floor. Product exclusions follow the watchlist rule, so wrapped or staked products of traded tokens never pose as launches.')));
   }
 
@@ -242,17 +252,25 @@
         el('h2', { text: r.name }),
         el('span', { 'class': 'sub', text: (r.category || 'Uncategorised') + ' · ' + (r.chains.join(', ') || 'chain unreported') })),
       el('button', { 'class': 'close', onclick: closeDetail, text: 'Close' })));
+    var catRows = rows.filter(function (x) { return x.category === r.category; });
+    var catRank = catRows.filter(function (x) { return x.implied_value_usd > r.implied_value_usd; }).length + 1;
+    var momNote = r.momentum_reporters >= M.momentum_min_reporters
+      ? 'category median 7d ' + fmtPct(r.category_momentum_pct) + ' across ' + r.momentum_reporters + ' reporting protocols'
+      : 'category momentum neutral (fewer than ' + M.momentum_min_reporters + ' reporters)';
     detail.appendChild(el('section', { 'class': 'detail-section' },
       el('h3', { text: 'Implied value ' + fmtUsd(r.implied_value_usd) }),
       el('div', { 'class': 'equation' },
         eq('TVL (snapshot)', fmtUsd(r.tvl_usd)),
         eq('Peer multiple (' + r.peer_count + ' priced peers)', p.peer.toFixed(4) + 'x'),
-        eq('Growth (7d ' + fmtPct(r.change_7d) + ')', p.growth.toFixed(4) + 'x'),
+        eq('Growth (7d ' + fmtPct(r.change_7d) + ', depth ' + p.depth + ')', p.growth.toFixed(4) + 'x'),
+        eq('Category momentum', p.momentum.toFixed(4) + 'x'),
         eq('Maturity (age ' + fmtAge(r.age_days) + ')', p.maturity.toFixed(4) + 'x'),
         eq('Breadth (' + r.chains.length + ' chains)', p.breadth.toFixed(4) + 'x'),
         eq('Category risk', p.risk.toFixed(2) + 'x'),
+        eq('Implied range (peer p25\u2013p75)', fmtUsd(r.range_low_usd) + ' \u2013 ' + fmtUsd(r.range_high_usd)),
         eq('Recomputed on this page', fmtUsd(check) + (check === r.implied_value_usd ? ' · matches board' : ' · differs from board')),
-        eq('Confidence', r.confidence + ' (' + r.confidence_score + '/7)')),
+        eq('Confidence', r.confidence + ' (' + r.confidence_score + '/8)')),
+      el('p', { 'class': 'sub', text: 'Within ' + (r.category || 'Uncategorised') + ': #' + catRank + ' of ' + catRows.length + ' by implied value · ' + momNote + '.' }),
       el('p', { 'class': 'thesis', text: r.thesis })));
     detail.appendChild(el('section', { 'class': 'detail-section' },
       el('h3', { text: 'Farm plan' }),
@@ -279,13 +297,16 @@
     el('section', { 'class': 'lede' },
       el('div', null,
         el('h1', { text: 'Pre-token protocols, ranked by what a token would be worth' }),
-        el('p', { text: 'Every protocol here records no token on DefiLlama. The board prices each one from the market\u2019s own evidence: what tokenised protocols in the same category are worth per dollar of TVL, adjusted for growth, time running token-free, chain breadth and category risk. Protocols whose token already trades sit in the Live tab as the measuring stick, never in the ranking. Wrapped or staked products of traded tokens (WBTC, exchange staked ETH, USDT0) are excluded by the same product rule that built the watchlist.' })),
+        el('p', { text: 'Every protocol here records no token on DefiLlama. The board prices each one from the market\u2019s own evidence: what tokenised protocols in the same category are worth per dollar of TVL, adjusted for growth, the category\u2019s momentum, time running token-free, chain breadth and category risk \u2014 and bracketed by the range those peers\u2019 own spread implies. Protocols whose token already trades sit in the Live tab as the measuring stick, never in the ranking. Wrapped or staked products of traded tokens (WBTC, exchange staked ETH, USDT0) are excluded by the same product rule that built the watchlist.' })),
       el('div', { 'class': 'facts' },
         fact(fmtUsd(totalImplied), 'total implied value'),
         fact(String(DATA.board_size), 'protocols ranked'),
         fact(DATA.watchlist_size + ' / ' + DATA.watchlist_size, 'watchlist covered'),
         fact(String(DATA.peer_protocols), 'tokenised peers priced'),
         fact(String(highCount), 'high-confidence rows'))),
+    el('section', { 'class': 'formula-strip' },
+      el('p', { 'class': 'formula', text: 'Implied value = TVL \u00d7 peer multiple \u00d7 growth \u00d7 maturity \u00d7 breadth \u00d7 category risk' }),
+      el('p', { 'class': 'sub', text: 'Each row also carries an implied range: its TVL run through the category peers\u2019 25th\u201375th percentile multiples, everything else held fixed. Protocols whose token already trades are the measuring stick for every multiple \u2014 they sit in the Live tab and are never ranked.' })),
     controls(),
     el('div', { 'class': 'panel', id: 'panel' }),
     methodSection(),

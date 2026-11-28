@@ -1,4 +1,4 @@
-// The token radar's model (radar-2): one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model (radar-3): one snapshot of the protocol universe in, one ranked board out.
 //
 // The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and ranks the
 // full census of rankable pre-token protocols the snapshot carries: every protocol that records no
@@ -11,7 +11,7 @@
 // shown at the market's own values; they are never mixed into the ranked board, but they are the
 // board's measuring stick.
 //
-// Implied value follows only from the snapshot's own figures, in five stated steps:
+// Implied value follows only from the snapshot's own figures, in seven stated steps:
 //
 //   1. Peer anchor. For each category, take the tokenised protocols in this same snapshot and their
 //      market-cap / TVL ratios (each ratio clamped to [0.02, 2.5] so one outlier cannot rule a
@@ -20,24 +20,46 @@
 //      a category with fifteen stands on its own. A category with no tokenised peer uses the global
 //      median. Nothing is hardcoded per protocol: the multiples are computed from the snapshot on
 //      every run, and each row carries its peer count so a reader can see how thick the ice is.
-//   2. Growth. growthMult = 1 + clamp(change_7d, -40, 60) / 100 x 0.6. An unreported change is
-//      neutral (multiplier 1) and lowers the row's confidence instead of inventing momentum.
-//   3. Maturity. maturityMult = 0.70 + min(age_days, 1095) / 1095 x 0.30: a protocol that has run
+//   2. Peer dispersion range. The same clamped peer ratios also give each category a 25th and a
+//      75th percentile (linear interpolation between closest ranks), each shrunk toward the
+//      global 25th / 75th percentile with the same prior weight of 4 peers, geometrically, exactly
+//      like the median. A row's range is its TVL times the shrunk p25 (low) or p75 (high) multiple
+//      times the row's other multipliers — growth, momentum, maturity, breadth and risk held
+//      fixed — rounded like the implied value, with low <= implied <= high enforced. The range is
+//      the honest width of the peer evidence: a category whose tokenised peers cluster tightly
+//      brackets its pre-token rows tightly, and a scattered category admits a wide one. A category
+//      with no tokenised peer uses the global p25 / p75.
+//   3. Growth, depth-dampened. growthMult = 1 + clamp(change_7d, -40, 60) / 100 x 0.6 x
+//      depthFactor, where depthFactor is 1.0 at TVL >= $500M, 0.75 at >= $50M and 0.5 below: a
+//      +50% week on $5M of TVL is noise, the same week on $2B is signal, so the row's own growth
+//      counts for less where the base it grew from is thin. An unreported change is neutral
+//      (multiplier 1) and lowers the row's confidence instead of inventing momentum.
+//   4. Category momentum. For each category, the median change_7d across every protocol in that
+//      category in the snapshot that reports one — tokenised and pre-token alike — provided at
+//      least 3 report; with fewer, momentum is neutral (median 0). momentumMult = 1 +
+//      clamp(category median, -20, 20) / 100 x 0.3: a category the whole market is flowing into
+//      this week lifts its pre-token rows a little, a draining category lowers them, and no
+//      single protocol's own week is counted twice (its own move is step 3, the category's tide
+//      is this one).
+//   5. Maturity. maturityMult = 0.70 + min(age_days, 1095) / 1095 x 0.30: a protocol that has run
 //      for years with no token has proved demand a young one has not. Unknown age counts as 365
 //      days and lowers confidence.
-//   4. Breadth. breadthMult = 1 + 0.04 x (min(chains, 5) - 1): each extra chain up to five is a
+//   6. Breadth. breadthMult = 1 + 0.04 x (min(chains, 5) - 1): each extra chain up to five is a
 //      small, capped premium for distribution already built.
-//   5. Category risk. Bridges, leveraged and derivatives categories are discounted (0.82-0.90) for
+//   7. Category risk. Bridges, leveraged and derivatives categories are discounted (0.82-0.90) for
 //      exploit and liquidation risk a plain TVL figure hides; an uncategorised protocol gets 0.95.
 //
-//   implied = max(1, round(tvl_usd x peer x growth x maturity x breadth x risk))
+//   implied = max(1, round(tvl_usd x peer x growth x momentum x maturity x breadth x risk))
+//   range   = round(tvl_usd x shrunk peer p25 / p75 x growth x momentum x maturity x breadth x risk)
 //
 // Every multiplier a row uses is stored on the row, rounded to 4 decimals, and the implied value is
 // computed from those rounded multipliers, so the dashboard recomputes the exact board number from
 // the row's own figures. Confidence is a separate, stated score (TVL depth, known age, long record,
 // reported growth, peer thickness, chain breadth): it never moves the value, it tells the reader
-// how much of the number is evidence and how much is the model's prior. No protocol name is ever
-// special-cased: the same functions score every row.
+// how much of the number is evidence and how much is the model's prior. Radar-3 counts one more
+// item of evidence than radar-2 did: a category momentum backed by at least three reporters in
+// the snapshot, so the score now runs 0-8 (tiers unchanged: high at 5+, medium at 3-4). No
+// protocol name is ever special-cased: the same functions score every row.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -76,6 +98,14 @@ export interface ModelConstants {
   unknown_age_days: number;
   breadth_per_chain: number;
   breadth_max_chains: number;
+  momentum_weight: number;
+  momentum_clamp: number;
+  momentum_min_reporters: number;
+  depth_full_usd: number;
+  depth_mid_usd: number;
+  depth_full_factor: number;
+  depth_mid_factor: number;
+  depth_low_factor: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -91,10 +121,18 @@ export const MODEL: ModelConstants = {
   unknown_age_days: 365,
   breadth_per_chain: 0.04,
   breadth_max_chains: 5,
+  momentum_weight: 0.3,
+  momentum_clamp: 20,
+  momentum_min_reporters: 3,
+  depth_full_usd: 500_000_000,
+  depth_mid_usd: 50_000_000,
+  depth_full_factor: 1,
+  depth_mid_factor: 0.75,
+  depth_low_factor: 0.5,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 30;
@@ -125,6 +163,8 @@ export interface BoardRow {
   watchlist: boolean;
   age_days: number | null;
   implied_value_usd: number;
+  range_low_usd: number;
+  range_high_usd: number;
   confidence: Confidence;
   confidence_score: number;
   thesis: string;
@@ -134,6 +174,10 @@ export interface BoardRow {
     global_multiple: number;
     growth_pct: number;
     growth_multiplier: number;
+    depth_factor: number;
+    category_momentum_pct: number;
+    momentum_multiplier: number;
+    momentum_reporters: number;
     maturity_multiplier: number;
     breadth_multiplier: number;
     risk_multiplier: number;
@@ -156,6 +200,8 @@ export interface RadarRow {
   age_days: number | null;
   watchlist: boolean;
   implied_value_usd: number;
+  range_low_usd: number;
+  range_high_usd: number;
   confidence: Confidence;
   confidence_score: number;
   thesis: string;
@@ -163,6 +209,10 @@ export interface RadarRow {
   peer_count: number;
   global_multiple: number;
   growth_multiplier: number;
+  depth_factor: number;
+  category_momentum_pct: number;
+  momentum_multiplier: number;
+  momentum_reporters: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
   risk_multiplier: number;
@@ -230,18 +280,33 @@ function median(values: number[]): number {
   return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
+/** The q-th percentile of a non-empty list, by linear interpolation between closest ranks. */
+function percentile(values: number[], q: number): number {
+  const s = [...values].sort((a, b) => a - b);
+  if (s.length === 1) return s[0]!;
+  const pos = (s.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return s[lo]!;
+  return s[lo]! + (s[hi]! - s[lo]!) * (pos - lo);
+}
+
 /** The peer evidence the snapshot itself carries: clamped market-cap / TVL ratios of tokenised protocols. */
 export interface PeerTable {
   global_multiple: number;
+  global_p25: number;
+  global_p75: number;
   peer_protocols: number;
-  byCategory: Map<string, { multiple: number; count: number }>;
+  byCategory: Map<string, { multiple: number; count: number; p25: number; p75: number }>;
 }
 
 /**
  * Build the peer table from the snapshot's tokenised protocols. A protocol counts as a peer when it
  * records a market cap and a positive TVL. Each ratio is clamped to the model's band before any
- * median is taken; the category multiple is the geometric shrink of the category median toward the
- * global median with the model's prior weight.
+ * statistic is taken; the category median and the category 25th / 75th percentiles are each the
+ * geometric shrink of the category statistic toward the matching global one with the model's
+ * prior weight, so a thin category's range leans on the market's width as its centre leans on the
+ * market's centre.
  */
 export function peerTable(snapshot: Snapshot, model: ModelConstants = MODEL): PeerTable {
   const ratiosByCategory = new Map<string, number[]>();
@@ -256,14 +321,70 @@ export function peerTable(snapshot: Snapshot, model: ModelConstants = MODEL): Pe
     else list.push(ratio);
   }
   const globalMed = all.length > 0 ? median(all) : 0.2;
-  const byCategory = new Map<string, { multiple: number; count: number }>();
+  const globalP25 = all.length > 0 ? percentile(all, 0.25) : 0.2;
+  const globalP75 = all.length > 0 ? percentile(all, 0.75) : 0.2;
+  const w = model.peer_prior_weight;
+  const shrink = (cat: number, glob: number, n: number): number =>
+    Math.exp((n * Math.log(cat) + w * Math.log(glob)) / (n + w));
+  const byCategory = new Map<string, { multiple: number; count: number; p25: number; p75: number }>();
   for (const [key, list] of ratiosByCategory) {
-    const catMed = median(list);
-    const w = model.peer_prior_weight;
-    const shrunk = Math.exp((list.length * Math.log(catMed) + w * Math.log(globalMed)) / (list.length + w));
-    byCategory.set(key, { multiple: round4(shrunk), count: list.length });
+    byCategory.set(key, {
+      multiple: round4(shrink(median(list), globalMed, list.length)),
+      count: list.length,
+      p25: round4(shrink(percentile(list, 0.25), globalP25, list.length)),
+      p75: round4(shrink(percentile(list, 0.75), globalP75, list.length)),
+    });
   }
-  return { global_multiple: round4(globalMed), peer_protocols: all.length, byCategory };
+  return { global_multiple: round4(globalMed), global_p25: round4(globalP25), global_p75: round4(globalP75), peer_protocols: all.length, byCategory };
+}
+
+/** Each category's tide: the median 7-day change across every protocol in it that reports one. */
+export interface MomentumTable {
+  byCategory: Map<string, { pct: number; reporters: number }>;
+}
+
+/**
+ * Build the momentum table from the whole snapshot: tokenised and pre-token protocols alike report
+ * into their category's median, because the tide is a property of the category, not of the board.
+ * Protocols with no category share the uncategorised group, as they do in the peer table.
+ */
+export function momentumTable(snapshot: Snapshot): MomentumTable {
+  const changesByCategory = new Map<string, number[]>();
+  for (const p of snapshot.protocols) {
+    if (p.change_7d === null) continue;
+    const key = p.category ?? '';
+    const list = changesByCategory.get(key);
+    if (list === undefined) changesByCategory.set(key, [p.change_7d]);
+    else list.push(p.change_7d);
+  }
+  const byCategory = new Map<string, { pct: number; reporters: number }>();
+  for (const [key, list] of changesByCategory) byCategory.set(key, { pct: round4(median(list)), reporters: list.length });
+  return { byCategory };
+}
+
+/**
+ * One category's momentum as a row uses it: the stored median and the multiplier it feeds. Below
+ * the model's minimum reporter count the median is not evidence, so the row stores a neutral 0
+ * and a multiplier of 1 — the same figures the dashboard recomputes from.
+ */
+export function momentumFor(
+  table: MomentumTable,
+  category: string | null,
+  model: ModelConstants = MODEL,
+): { pct: number; mult: number; reporters: number } {
+  const entry = table.byCategory.get(category ?? '');
+  if (entry === undefined || entry.reporters < model.momentum_min_reporters) {
+    return { pct: 0, mult: 1, reporters: entry === undefined ? 0 : entry.reporters };
+  }
+  const clamped = Math.min(model.momentum_clamp, Math.max(-model.momentum_clamp, entry.pct));
+  return { pct: entry.pct, mult: round4(1 + (clamped / 100) * model.momentum_weight), reporters: entry.reporters };
+}
+
+/** How much a row's own 7-day growth counts, scaled by the depth of the TVL it grew from. */
+export function depthFactor(tvl: number, model: ModelConstants = MODEL): number {
+  if (tvl >= model.depth_full_usd) return model.depth_full_factor;
+  if (tvl >= model.depth_mid_usd) return model.depth_mid_factor;
+  return model.depth_low_factor;
 }
 
 /** The category risk discount: exploit and liquidation risk a plain TVL figure hides. */
@@ -275,8 +396,14 @@ export function riskMultiplier(category: string | null): number {
   return 1;
 }
 
-/** The confidence score and tier: evidence thickness only, never a value input. */
-export function confidenceFor(p: SnapshotProtocol, age: number | null, peerCount: number): { score: number; tier: Confidence } {
+/** The confidence score and tier (0-8): evidence thickness only, never a value input. */
+export function confidenceFor(
+  p: SnapshotProtocol,
+  age: number | null,
+  peerCount: number,
+  momentumReporters: number,
+  model: ModelConstants = MODEL,
+): { score: number; tier: Confidence } {
   let score = 0;
   if (p.tvl_usd >= 500_000_000) score += 2;
   else if (p.tvl_usd >= 50_000_000) score += 1;
@@ -285,28 +412,45 @@ export function confidenceFor(p: SnapshotProtocol, age: number | null, peerCount
   if (p.change_7d !== null) score += 1;
   if (peerCount >= 5) score += 1;
   if (p.chains.length >= 3) score += 1;
+  if (momentumReporters >= model.momentum_min_reporters) score += 1;
   return { score, tier: score >= 5 ? 'high' : score >= 3 ? 'medium' : 'low' };
 }
 
-/** Every multiplier and the implied value one protocol gets under `model` and the peer table. */
+/** Every multiplier, the implied value and its peer-dispersion range, for one protocol. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   model: ModelConstants,
   peers: PeerTable,
-): { implied: number; growthPct: number; growthMult: number; maturityMult: number; breadthMult: number; riskMult: number; peerMult: number; peerCount: number; age: number | null } {
+  momentum: MomentumTable,
+): {
+  implied: number; rangeLow: number; rangeHigh: number; growthPct: number; growthMult: number; depth: number;
+  momentumPct: number; momentumMult: number; momentumReporters: number;
+  maturityMult: number; breadthMult: number; riskMult: number; peerMult: number; peerCount: number; age: number | null;
+} {
   const age = ageDays(asOf, protocol.listed_at);
   const peer = peers.byCategory.get(protocol.category ?? '');
   const peerMult = peer === undefined ? peers.global_multiple : peer.multiple;
+  const peerP25 = peer === undefined ? peers.global_p25 : peer.p25;
+  const peerP75 = peer === undefined ? peers.global_p75 : peer.p75;
   const peerCount = peer === undefined ? 0 : peer.count;
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, finite(protocol.change_7d, 0)));
-  const growthMult = round4(1 + (growthPct / 100) * model.growth_weight);
+  const depth = depthFactor(protocol.tvl_usd, model);
+  const growthMult = round4(1 + (growthPct / 100) * model.growth_weight * depth);
+  const mom = momentumFor(momentum, protocol.category, model);
   const ageForModel = age ?? model.unknown_age_days;
   const maturityMult = round4(model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range);
   const breadthMult = round4(1 + model.breadth_per_chain * (Math.min(Math.max(protocol.chains.length, 1), model.breadth_max_chains) - 1));
   const riskMult = riskMultiplier(protocol.category);
-  const implied = Math.max(1, Math.round(protocol.tvl_usd * peerMult * growthMult * maturityMult * breadthMult * riskMult));
-  return { implied, growthPct, growthMult, maturityMult, breadthMult, riskMult, peerMult, peerCount, age };
+  const rest = growthMult * mom.mult * maturityMult * breadthMult * riskMult;
+  const implied = Math.max(1, Math.round(protocol.tvl_usd * peerMult * rest));
+  const rangeLow = Math.min(implied, Math.max(1, Math.round(protocol.tvl_usd * peerP25 * rest)));
+  const rangeHigh = Math.max(implied, Math.round(protocol.tvl_usd * peerP75 * rest));
+  return {
+    implied, rangeLow, rangeHigh, growthPct, growthMult, depth,
+    momentumPct: mom.pct, momentumMult: mom.mult, momentumReporters: mom.reporters,
+    maturityMult, breadthMult, riskMult, peerMult, peerCount, age,
+  };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -347,7 +491,11 @@ const fmtUsd = (n: number): string => {
 /** The row's valuation breakdown in one sentence: the model's claim, with its evidence named. */
 function thesisFor(
   p: SnapshotProtocol,
-  v: { peerMult: number; peerCount: number; growthMult: number; maturityMult: number; breadthMult: number; riskMult: number; age: number | null },
+  v: {
+    peerMult: number; peerCount: number; growthMult: number; depth: number; momentumPct: number; momentumMult: number;
+    momentumReporters: number; maturityMult: number; breadthMult: number; riskMult: number;
+    rangeLow: number; rangeHigh: number; age: number | null;
+  },
   peers: PeerTable,
   tier: Confidence,
 ): string {
@@ -356,12 +504,16 @@ function thesisFor(
     ? `${cat} peer multiple ${v.peerMult}x from ${v.peerCount} tokenised ${cat} protocol${v.peerCount === 1 ? '' : 's'} in this snapshot, shrunk toward the global median ${peers.global_multiple}x`
     : `no tokenised ${cat} peer in this snapshot, so the global median multiple ${peers.global_multiple}x applies`;
   const ageText = v.age === null ? 'listing age unreported (365 days assumed)' : `tracked ${v.age} days with no token recorded`;
-  return `TVL ${fmtUsd(p.tvl_usd)} x ${peerText} x growth ${v.growthMult} x maturity ${v.maturityMult} (${ageText}) x breadth ${v.breadthMult} (${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}) x risk ${v.riskMult}. Confidence ${tier}: implied value is this entry's own claim from the snapshot's figures, not a prediction that a token will be issued.`;
+  const momText = v.momentumReporters >= MODEL.momentum_min_reporters
+    ? `category momentum ${v.momentumMult}x (the ${cat} median 7d move is ${v.momentumPct > 0 ? '+' : ''}${v.momentumPct}% across ${v.momentumReporters} reporting protocols)`
+    : `category momentum neutral (fewer than ${MODEL.momentum_min_reporters} ${cat} protocols report a 7d change)`;
+  return `TVL ${fmtUsd(p.tvl_usd)} x ${peerText} x growth ${v.growthMult} (depth factor ${v.depth}) x ${momText} x maturity ${v.maturityMult} (${ageText}) x breadth ${v.breadthMult} (${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}) x risk ${v.riskMult}. The peer range brackets the claim at ${fmtUsd(v.rangeLow)}-${fmtUsd(v.rangeHigh)} (peer 25th-75th percentile). Confidence ${tier}: implied value is this entry's own claim from the snapshot's figures, not a prediction that a token will be issued.`;
 }
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const peers = peerTable(snapshot, model);
+  const momentum = momentumTable(snapshot);
   const watch = new Set(snapshot.watchlist);
   const chosen = new Map<string, SnapshotProtocol>();
   for (const slug of snapshot.watchlist) {
@@ -374,8 +526,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
   const scored = [...chosen.values()].map((p) => {
-    const v = impliedValue(p, snapshot.as_of, model, peers);
-    const conf = confidenceFor(p, v.age, v.peerCount);
+    const v = impliedValue(p, snapshot.as_of, model, peers, momentum);
+    const conf = confidenceFor(p, v.age, v.peerCount, v.momentumReporters, model);
     return { p, v, conf };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
@@ -395,6 +547,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     watchlist: watch.has(s.p.slug),
     age_days: s.v.age,
     implied_value_usd: s.v.implied,
+    range_low_usd: s.v.rangeLow,
+    range_high_usd: s.v.rangeHigh,
     confidence: s.conf.tier,
     confidence_score: s.conf.score,
     thesis: thesisFor(s.p, s.v, peers, s.conf.tier),
@@ -404,6 +558,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       global_multiple: peers.global_multiple,
       growth_pct: s.v.growthPct,
       growth_multiplier: s.v.growthMult,
+      depth_factor: s.v.depth,
+      category_momentum_pct: s.v.momentumPct,
+      momentum_multiplier: s.v.momentumMult,
+      momentum_reporters: s.v.momentumReporters,
       maturity_multiplier: s.v.maturityMult,
       breadth_multiplier: s.v.breadthMult,
       risk_multiplier: s.v.riskMult,
@@ -424,6 +582,33 @@ export function stepText(step: FarmStep): string {
 /** The first chain a protocol names, or a neutral phrase. */
 function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
+}
+
+/**
+ * Layer-2 chains as the snapshot names them: rollups and sidechains whose per-transaction gas
+ * sits in the same low band. Names not listed here and not matched above fall to the generic
+ * figure below, so an unfamiliar chain is priced plainly rather than optimistically.
+ */
+const L2_CHAINS = new Set([
+  'Arbitrum', 'Arbitrum Nova', 'Base', 'Optimism', 'zkSync Era', 'Linea', 'Scroll', 'Ink',
+  'Starknet', 'Taiko', 'Blast', 'Mantle', 'Mode', 'Metis', 'Unichain', 'World Chain', 'X Layer',
+  'Polygon zkEVM', 'Op_Bnb', 'Soneium', 'Zora', 'Fraxtal', 'Abstract', 'Sophon', 'Cronos zkEVM',
+  'Immutable zkEVM', 'Boba', 'Boba_Bnb', 'Boba_Avax', 'Manta', 'Zircuit', 'Swellchain', 'Katana',
+  'MegaETH', 'Lisk', 'ApeChain', 'Kroma', 'Mint', 'MetalL2', 'Degen', 'Fuel', 'Xai',
+]);
+
+/**
+ * What one transaction's gas costs on `chain`, in the snapshot's own chain names: Ethereum mainnet
+ * is the expensive outlier, Solana is near-free, Tron and BNB Chain sit low, layer-2 chains share
+ * one low band, and any other chain is quoted a plain $1 rather than a guess dressed as a fact.
+ */
+export function gasAmount(chain: string): string {
+  if (chain === 'Ethereum') return '$6-12';
+  if (chain === 'Solana') return '$0.05';
+  if (chain === 'Tron') return '$1-3';
+  if (chain === 'Binance' || chain === 'BNB Chain') return '$0.30';
+  if (L2_CHAINS.has(chain)) return '$0.10-1.50';
+  return '$1';
 }
 
 /** How much capital one farm position needs, from the protocol's own TVL. */
@@ -478,10 +663,12 @@ function deepenFor(p: SnapshotProtocol, capital: number, chain: string): string 
 }
 
 /**
- * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived
- * from the protocol's own record (category playbook, chains, TVL, age), never from a hand-written
- * list of names, and it promises nothing: it positions a wallet to be a genuine early user if the
- * protocol ever issues a token, which DefiLlama's record alone does not predict.
+ * A protocol's farm plan: seven steps, each an action with a cost and a time. Gas in every step is
+ * priced for the chain that step actually runs on (see gasAmount), not one flat figure for all.
+ * The plan is derived from the protocol's own record (category playbook, chains, TVL, age), never
+ * from a hand-written list of names, and it promises nothing: it positions a wallet to be a
+ * genuine early user if the protocol ever issues a token, which DefiLlama's record alone does
+ * not predict.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
@@ -490,24 +677,25 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const steps: FarmStep[] = [
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm with, and keep its seed phrase offline.`,
-      cost: 'under $3 of gas for the first transaction',
+      cost: `about ${gasAmount(chain)} of gas for the first transaction on ${chain}`,
       time: '5 minutes',
     },
     {
       text: actionFor(p, capital, chain),
-      cost: `$${capital} of capital and about $${capital >= 150 ? 8 : 4} of gas`,
+      cost: `$${capital} of capital and about ${gasAmount(chain)} of gas on ${chain}`,
       time: '15 minutes to set up',
     },
     {
       text: deepenFor(p, capital, chain),
-      cost: 'about $2 of gas per repeat action',
+      cost: `about ${gasAmount(chain)} of gas per repeat action on ${chain}`,
       time: '10 minutes a week',
     },
   ];
   if (p.chains.length > 1) {
+    const second = p.chains[1]!;
     steps.push({
-      text: `Repeat the opening position on ${p.chains[1]} with half the capital, since ${p.name} runs on ${p.chains.length} chains and multi-chain users are the ones a launch usually counts.`,
-      cost: `$${Math.round(capital / 2)} of capital and about $4 of gas`,
+      text: `Repeat the opening position on ${second} with half the capital, since ${p.name} runs on ${p.chains.length} chains and multi-chain users are the ones a launch usually counts.`,
+      cost: `$${Math.round(capital / 2)} of capital and about ${gasAmount(second)} of gas on ${second}`,
       time: '15 minutes',
     });
   }
@@ -564,6 +752,8 @@ export function radarRow(row: BoardRow): RadarRow {
     age_days: row.age_days,
     watchlist: row.watchlist,
     implied_value_usd: row.implied_value_usd,
+    range_low_usd: row.range_low_usd,
+    range_high_usd: row.range_high_usd,
     confidence: row.confidence,
     confidence_score: row.confidence_score,
     thesis: row.thesis,
@@ -571,6 +761,10 @@ export function radarRow(row: BoardRow): RadarRow {
     peer_count: row.model.peer_count,
     global_multiple: row.model.global_multiple,
     growth_multiplier: row.model.growth_multiplier,
+    depth_factor: row.model.depth_factor,
+    category_momentum_pct: row.model.category_momentum_pct,
+    momentum_multiplier: row.model.momentum_multiplier,
+    momentum_reporters: row.model.momentum_reporters,
     maturity_multiplier: row.model.maturity_multiplier,
     breadth_multiplier: row.model.breadth_multiplier,
     risk_multiplier: row.model.risk_multiplier,

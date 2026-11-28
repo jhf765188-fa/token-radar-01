@@ -80,6 +80,10 @@ a { color: var(--accent); }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { padding: var(--step-3) var(--step-3); border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
 th { color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
+thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.formula-strip { border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); padding: var(--step-3) var(--step-4); margin-bottom: var(--step-4); display: grid; gap: var(--step-1); }
+.formula-strip .formula { color: var(--ink); }
+.formula-strip .sub { max-width: 110ch; }
 th button { display: inline-flex; align-items: center; gap: var(--step-1); border: 0; background: none; padding: 0; color: inherit; font: inherit; }
 th button:hover { color: var(--ink); }
 tbody tr { cursor: pointer; }
