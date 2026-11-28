@@ -1,4 +1,4 @@
-// Token Radar (model radar-5): a plain static dashboard. It reads window.RADAR (written beside
+// Token Radar (model radar-6): a plain static dashboard. It reads window.RADAR (written beside
 // dashboard/ by main.ts) and renders the ranked board, filters, a per-protocol detail drawer with
 // the valuation breakdown and farm plan, a live-token reference table and the method in full.
 // No network: every byte it shows is in data.js.
@@ -10,6 +10,8 @@
   var app = document.getElementById('board');
   var M = DATA.model;
   var V = DATA.validation;
+  var E = DATA.estimator;
+  var CENTRE = { median: 'median', winsorized: 'winsorised mean', huber: 'Huber location' };
   var TERMS = (V && V.terms) || { peer: true, growth: true, maturity: true, breadth: true, risk: true };
   var TERM_SHORT = { peer: 'category peer multiple', growth: 'growth', maturity: 'maturity', breadth: 'breadth', risk: 'category risk' };
   var state = { q: '', category: 'all', chain: 'all', confidence: 'all', verdict: 'all', tab: 'pre-token', sort: 'implied', selected: null };
@@ -96,14 +98,14 @@
   var highCount = rows.filter(function (r) { return r.confidence === 'high'; }).length;
   var coveredCount = rows.filter(function (r) { return r.watchlist; }).length;
   var farmCount = rows.filter(function (r) { return r.farm_verdict === 'FARM'; }).length;
+  state.compareA = rows.length > 0 ? rows[0].slug : null;
+  state.compareB = rows.length > 1 ? rows[1].slug : state.compareA;
 
-  // The cover's self-check, genuinely run here: re-derive a sample of rows from their own
+  // The cover's self-check, genuinely run here: re-derive every ranked row from its own
   // stored figures (the same arithmetic the detail view shows) and count exact matches
   // against the values main.ts wrote into board.json.
-  var SAMPLE_N = 25;
-  var sampleRows = rows.slice(0, SAMPLE_N);
-  var sampleImpliedMatches = sampleRows.filter(function (r) { return impliedOf(r) === r.implied_value_usd; }).length;
-  var sampleExpectedMatches = sampleRows.filter(function (r) { return Math.round(r.implied_value_usd * r.launch_odds) === r.expected_value_usd; }).length;
+  var fullImpliedMatches = rows.filter(function (r) { return impliedOf(r) === r.implied_value_usd; }).length;
+  var fullExpectedMatches = rows.filter(function (r) { return Math.round(r.implied_value_usd * r.launch_odds) === r.expected_value_usd; }).length;
 
   function adjPhrase() {
     var names = { growth: 'growth', maturity: 'time running token-free', breadth: 'chain breadth', risk: 'category risk' };
@@ -112,6 +114,37 @@
   }
   function keptTerms() { return Object.keys(TERM_SHORT).filter(function (k) { return TERMS[k]; }); }
   function droppedTerms() { return Object.keys(TERM_SHORT).filter(function (k) { return !TERMS[k]; }); }
+  function estimatorVerdict(key) {
+    for (var i = 0; i < E.verdicts.length; i++) if (E.verdicts[i].key === key) return E.verdicts[i];
+    return null;
+  }
+  function estimatorSummary() {
+    var med = estimatorVerdict('median');
+    if (E.estimator === 'median') {
+      return ' Peer multiples are centred on the category median: the winsorised-mean and Huber robust variants were scored on the same runs and neither beat it on both (winsorised x' + estimatorVerdict('winsorized').loo_multiple.toFixed(2) + '/x' + estimatorVerdict('winsorized').wf_multiple.toFixed(2) + ', Huber x' + estimatorVerdict('huber').loo_multiple.toFixed(2) + '/x' + estimatorVerdict('huber').wf_multiple.toFixed(2) + ', leave-one-out / walk-forward).';
+    }
+    var a = estimatorVerdict(E.estimator);
+    return ' Peer multiples are centred on the ' + CENTRE[E.estimator] + ', not the median: the robust-centre gate scored all three centres on these same runs and the ' + CENTRE[E.estimator] + ' beat the median on both (leave-one-out x' + a.loo_multiple.toFixed(2) + ' against x' + med.loo_multiple.toFixed(2) + ', walk-forward x' + a.wf_multiple.toFixed(2) + ' against x' + med.wf_multiple.toFixed(2) + '), so the board adopted it. The full comparison is in the method below.';
+  }
+  function csvCell(v) {
+    var s = v === null || v === undefined ? '' : String(v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function downloadCsv() {
+    var head = ['rank', 'protocol', 'slug', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'age_days', 'implied_value_usd', 'range_low_usd', 'range_high_usd', 'launch_odds_est', 'expected_value_usd', 'farm_verdict', 'farm_usd_per_hour', 'confidence', 'confidence_score', 'watchlist'];
+    var lines = [head.join(',')];
+    rows.forEach(function (r) {
+      lines.push([r.rank, r.name, r.slug, r.category || '', r.chains.join('; '), r.tvl_usd, r.change_7d === null ? '' : r.change_7d, r.age_days === null ? '' : r.age_days, r.implied_value_usd, r.range_low_usd, r.range_high_usd, r.launch_odds, r.expected_value_usd, r.farm_verdict, r.farm_usd_per_hour, r.confidence, r.confidence_score, r.watchlist ? 'yes' : 'no'].map(csvCell).join(','));
+    });
+    var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'token-radar-board.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
   function formulaText() {
     var parts = ['TVL'];
     parts.push(TERMS.peer ? 'peer multiple' : 'global median multiple');
@@ -186,6 +219,7 @@
       field('Farm verdict', select('f-verdict', [['all', 'Any verdict'], ['FARM', 'FARM'], ['THIN', 'THIN'], ['SKIP', 'SKIP']], state.verdict, function (e) { state.verdict = e.target.value; renderTable(); })),
       field('Sort', select('f-sort', [['implied', 'Implied value'], ['expected', 'Expected value'], ['odds', 'Launch odds (est.)'], ['perhour', 'Farm $/hr'], ['tvl', 'TVL'], ['growth', '7d growth'], ['age', 'Age'], ['name', 'Name']], state.sort, function (e) { state.sort = e.target.value; renderTable(); })),
       tabs,
+      el('button', { 'class': 'button', id: 'csv-button', onclick: downloadCsv, text: 'Download CSV (all ' + DATA.board_size + ' rows)' }),
       el('span', { 'class': 'count', id: 'count' }));
   }
 
@@ -263,6 +297,44 @@
     return el('div', { 'class': 'table-wrap' }, el('table', null, el('thead', null, head), body));
   }
 
+  function compareRow(label, fa, fb, wrap) {
+    function cell(text) { return wrap ? el('td', { text: text }) : el('td', { 'class': 'num', text: text }); }
+    return el('tr', { 'class': 'norow' }, el('td', { text: label }), cell(fa), cell(fb));
+  }
+  function compareSection() {
+    var options = rows.map(function (r) { return [r.slug, '#' + r.rank + ' ' + r.name]; });
+    return el('section', { 'class': 'panel compare', id: 'compare' },
+      el('h2', { text: 'Compare two protocols' }),
+      el('div', { 'class': 'compare-controls' },
+        field('First', select('cmp-a', options, state.compareA, function (e) { state.compareA = e.target.value; renderCompare(); })),
+        field('Second', select('cmp-b', options, state.compareB, function (e) { state.compareB = e.target.value; renderCompare(); }))),
+      el('div', { id: 'compare-body' }));
+  }
+  function renderCompare() {
+    var wrap = document.getElementById('compare-body');
+    if (!wrap) return;
+    var a = bySlug[state.compareA];
+    var b = bySlug[state.compareB];
+    wrap.textContent = '';
+    if (!a || !b) return;
+    var head = el('tr', null, th(''), th(a.name), th(b.name));
+    var body = el('tbody', null, [
+      compareRow('Rank', '#' + a.rank, '#' + b.rank),
+      compareRow('Category', a.category || '\u2014', b.category || '\u2014', true),
+      compareRow('Chains', a.chains.join(', ') || '\u2014', b.chains.join(', ') || '\u2014', true),
+      compareRow('TVL', fmtUsd(a.tvl_usd), fmtUsd(b.tvl_usd)),
+      compareRow('Age', fmtAge(a.age_days), fmtAge(b.age_days)),
+      compareRow('Implied value', fmtUsd(a.implied_value_usd), fmtUsd(b.implied_value_usd)),
+      compareRow('Implied range (peer p25\u2013p75)', fmtUsd(a.range_low_usd) + ' \u2013 ' + fmtUsd(a.range_high_usd), fmtUsd(b.range_low_usd) + ' \u2013 ' + fmtUsd(b.range_high_usd)),
+      compareRow('Launch odds (estimate)', (a.launch_odds * 100).toFixed(1) + '%', (b.launch_odds * 100).toFixed(1) + '%'),
+      compareRow('Expected value', fmtUsd(a.expected_value_usd), fmtUsd(b.expected_value_usd)),
+      compareRow('Farm verdict', a.farm_verdict, b.farm_verdict),
+      compareRow('Farm $/hr', fmtCost(a.farm_usd_per_hour) + '/hr', fmtCost(b.farm_usd_per_hour) + '/hr'),
+      compareRow('Confidence', a.confidence + ' (' + a.confidence_score + '/8)', b.confidence + ' (' + b.confidence_score + '/8)')
+    ]);
+    wrap.appendChild(el('div', { 'class': 'table-wrap' }, el('table', null, el('thead', null, head), body)));
+  }
+
   function methodItem(title, text) {
     return el('div', { 'class': 'method-item' }, el('h3', { text: title }), el('p', { text: text }));
   }
@@ -276,23 +348,38 @@
     var bandText = O.bands.map(function (b) {
       return b.label + ' ' + (b.rate * 100).toFixed(1) + '% (of ' + b.protocols + ' protocols, ' + b.tokenised + ' record a token)';
     }).join(' · ');
+    var estText = E.verdicts.map(function (t) {
+      return t.label + ': leave-one-out x' + t.loo_multiple.toFixed(2) + ' \u00b7 walk-forward x' + t.wf_multiple.toFixed(2) + ' \u2014 ' + t.note;
+    }).join(' \u00b7 ');
     return el('section', { 'class': 'panel model' },
       el('h2', { text: 'How the value is derived (model ' + DATA.model_version + ')' }),
       el('p', { 'class': 'formula', text: formulaText() }),
       el('div', { 'class': 'method-grid' },
-        methodItem('1 · Peer anchor', 'For each category, the median market-cap / TVL of the tokenised protocols in this snapshot (ratios clamped to 0.02-2.5), shrunk toward the global median of ' + DATA.global_multiple + 'x with a prior of 4 peers. A category with no tokenised peer uses the global median. Multiples are computed from the snapshot on every run; nothing is priced by name.'),
-        methodItem('2 · Peer range', 'The same peer ratios give a 25th and a 75th percentile per category, shrunk the same way. Each row\u2019s implied range runs its TVL through those two multiples with every other factor held fixed: the width of the range is the width of the peer evidence.'),
-        methodItem('3 · Held-out validation', 'The model is refitted on this snapshot\u2019s ' + V.fit_peers + ' priced peers and tested two ways: leave-one-out (each peer predicted from a peer table fitted without it) and walk-forward (peer table fitted on the older-listed ' + V.wf_fit_peers + ' of the dated peers, tested on the newer ' + V.wf_test_peers + ', ordered by the listed_at date the snapshot records). The error multiple is the geometric mean fold error. The board\u2019s surviving model scores leave-one-out x' + V.board_loo_multiple.toFixed(2) + ' and walk-forward x' + V.board_wf_multiple.toFixed(2) + ' (the full five-term model: x' + V.loo_multiple.toFixed(2) + ' and x' + V.wf_multiple.toFixed(2) + '). Each term was ablated in turn and dropped only when BOTH runs preferred the model without it \u2014 at these peer counts one run\u2019s preference is noise. Verdicts: ' + verdictText + '.'),
-        methodItem('4 · The adjustment terms', 'Growth would be 1 + clamp(7-day TVL change, -40%, +60%) x 0.6 (an unreported change is neutral). Maturity is 0.70 + 0.30 x min(age, 3 years) / 3 years; an unknown listing date counts as 1 year and costs confidence. Breadth would add 4% per extra chain up to five. Category risk would price bridge, leveraged, derivatives and basis categories at 0.82x, staking-family categories at 0.90x and uncategorised protocols at 0.95x. This board multiplies in only the terms the validation kept (' + (keptTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') || 'none') + '); a dropped term\u2019s multiplier is 1 in every row and its would-be figure is not hidden \u2014 the verdicts above are the reason.'),
-        methodItem('5 · Context, not in the value', 'Two figures are computed for every row and shown in its detail view, but the model multiplies neither into the value: the category momentum (the category median 7-day change stated as a would-be multiplier, 1 + clamp(median, -20%, +20%) x 0.3, neutral when fewer than 3 protocols report) and the growth depth factor (1.0 at $500M+ TVL, 0.75 at $50M+, 0.5 below).'),
-        methodItem('6 · Launch odds (estimates)', 'For each age band, the share of this snapshot\u2019s protocols that record a token, shrunk toward the overall share of ' + (O.global_rate * 100).toFixed(1) + '% with a prior of 24 protocols: ' + bandText + '. A row\u2019s odds are its band\u2019s shrunk share \u2014 a same-age track-record frequency from this one snapshot, labelled an estimate everywhere, not a launch forecast. Scored held-out (fitted on alternating halves of the snapshot, by slug order), the estimator\u2019s Brier score is ' + O.brier_model.toFixed(4) + ' against ' + O.brier_base.toFixed(4) + ' for predicting the overall rate for everyone: it earns its place only by beating the base rate out of sample. Expected value = implied value x odds; the board still ranks by implied value.'),
-        methodItem('7 · Farm verdicts', 'Every plan ends in a $/hour call. Expected reward = implied value x launch odds x an early-user pool of ' + (F.pool_share * 100) + '% of value x one genuine wallet\u2019s ' + (F.wallet_pool_share * 100) + '% share of that pool, at the plan\u2019s own deposit. Charged against it is the plan\u2019s itemised gas on its own chain at the high end of the chain\u2019s band (the deposit itself is capital, not a cost). Net over the plan\u2019s active minutes \u2014 the hold is locked time, counted separately \u2014 gives $/hour: FARM at or above the $' + F.wage_benchmark_usd + '/hour benchmark, THIN above $0, SKIP at or below. The detail view shows the deposit that flips the row to FARM, with the reward assumed to scale with deposit up to ' + F.reward_scale_cap + 'x the plan\u2019s deposit; beyond that, no deposit flips it.'),
-        methodItem('8 · Confidence', 'A separate score (0-8) for evidence thickness: TVL depth, known and long listing age, reported growth, at least 5 priced peers, at least 3 chains, and a category momentum backed by at least 3 reporters. High is 5+, medium 3-4, low under 3. Confidence never moves the value; it grades how much of it is evidence.'),
+        methodItem('1 · Peer anchor', 'For each category, the ' + CENTRE[E.estimator] + ' of the tokenised protocols\u2019 market-cap / TVL ratios in this snapshot (ratios clamped to 0.02-2.5), shrunk toward the global ' + CENTRE[E.estimator] + ' of ' + DATA.global_multiple + 'x with a prior of 4 peers. A category with no tokenised peer uses the global ' + CENTRE[E.estimator] + '. Multiples are computed from the snapshot on every run; nothing is priced by name. Which centre the board uses is itself a held-out decision \u2014 item 4.'),
+        methodItem('2 · Peer range', 'The same peer ratios give a 25th and a 75th percentile per category, shrunk the same way. Each row\u2019s implied range runs its TVL through those two multiples with every other factor held fixed: the width of the range is the width of the peer evidence. Measured held-out (leave-one-out), ' + E.range_coverage_pct.toFixed(1) + '% of this snapshot\u2019s ' + E.range_coverage_tested + ' priced peers\u2019 actual market caps fell inside the range the board would have shown them \u2014 the band is peer dispersion, not a confidence interval, and this is how often that dispersion bracketed the truth out of sample.'),
+        methodItem('3 · Held-out validation', 'The model is refitted on this snapshot\u2019s ' + V.fit_peers + ' priced peers and tested two ways: leave-one-out (each peer predicted from a peer table fitted without it) and walk-forward (peer table fitted on the older-listed ' + V.wf_fit_peers + ' of the dated peers, tested on the newer ' + V.wf_test_peers + ', ordered by the listed_at date the snapshot records). The error multiple is the geometric mean fold error. The board\u2019s surviving model scores leave-one-out x' + V.board_loo_multiple.toFixed(2) + ' and walk-forward x' + V.board_wf_multiple.toFixed(2) + ' (the full five-term model under the median centre: x' + V.loo_multiple.toFixed(2) + ' and x' + V.wf_multiple.toFixed(2) + '). Each term was ablated in turn and dropped only when BOTH runs preferred the model without it \u2014 at these peer counts one run\u2019s preference is noise. Verdicts: ' + verdictText + '.'),
+        methodItem('4 · The robust centre, gated', 'The peer anchor\u2019s centre is a choice, and the board makes it the same way it makes the term choices: held-out, twice, unanimity required. Three centre estimators were scored with the board\u2019s surviving terms on the same two runs: ' + estText + '. A robust variant replaces the median only when it beats it on both runs; if both qualify, the lower combined error wins. The 25th\u201375th percentile range is not a candidate and never moves. This board centres its multiples on the ' + CENTRE[E.estimator] + '.'),
+        methodItem('5 · The adjustment terms', 'Growth would be 1 + clamp(7-day TVL change, -40%, +60%) x 0.6 (an unreported change is neutral). Maturity is 0.70 + 0.30 x min(age, 3 years) / 3 years; an unknown listing date counts as 1 year and costs confidence. Breadth would add 4% per extra chain up to five. Category risk would price bridge, leveraged, derivatives and basis categories at 0.82x, staking-family categories at 0.90x and uncategorised protocols at 0.95x. This board multiplies in only the terms the validation kept (' + (keptTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') || 'none') + '); a dropped term\u2019s multiplier is 1 in every row and its would-be figure is not hidden \u2014 the verdicts above are the reason.'),
+        methodItem('6 · Context, not in the value', 'Two figures are computed for every row and shown in its detail view, but the model multiplies neither into the value: the category momentum (the category median 7-day change stated as a would-be multiplier, 1 + clamp(median, -20%, +20%) x 0.3, neutral when fewer than 3 protocols report) and the growth depth factor (1.0 at $500M+ TVL, 0.75 at $50M+, 0.5 below).'),
+        methodItem('7 · Launch odds (estimates)', 'For each age band, the share of this snapshot\u2019s protocols that record a token, shrunk toward the overall share of ' + (O.global_rate * 100).toFixed(1) + '% with a prior of 24 protocols: ' + bandText + '. A row\u2019s odds are its band\u2019s shrunk share \u2014 a same-age track-record frequency from this one snapshot, labelled an estimate everywhere, not a launch forecast. Scored held-out (fitted on alternating halves of the snapshot, by slug order), the estimator\u2019s Brier score is ' + O.brier_model.toFixed(4) + ' against ' + O.brier_base.toFixed(4) + ' for predicting the overall rate for everyone: it earns its place only by beating the base rate out of sample. Expected value = implied value x odds; the board still ranks by implied value.'),
+        methodItem('8 · Farm verdicts', 'Every plan ends in a $/hour call. Expected reward = implied value x launch odds x an early-user pool of ' + (F.pool_share * 100) + '% of value x one genuine wallet\u2019s ' + (F.wallet_pool_share * 100) + '% share of that pool, at the plan\u2019s own deposit. Charged against it is the plan\u2019s itemised gas on its own chain at the high end of the chain\u2019s band (the deposit itself is capital, not a cost). Net over the plan\u2019s active minutes \u2014 the hold is locked time, counted separately \u2014 gives $/hour: FARM at or above the $' + F.wage_benchmark_usd + '/hour benchmark, THIN above $0, SKIP at or below. The detail view shows the deposit that flips the row to FARM, with the reward assumed to scale with deposit up to ' + F.reward_scale_cap + 'x the plan\u2019s deposit; beyond that, no deposit flips it.'),
+        methodItem('9 · Confidence', 'A separate score (0-8) for evidence thickness: TVL depth, known and long listing age, reported growth, at least 5 priced peers, at least 3 chains, and a category momentum backed by at least 3 reporters. High is 5+, medium 3-4, low under 3. Confidence never moves the value; it grades how much of it is evidence.'),
         methodItem('Coverage', A.snapshot_total + ' protocols accounted for: ' + A.ranked + ' ranked on this board (all ' + A.watchlist_covered + ' of ' + A.watchlist_size + ' watchlist protocols among them), ' + A.live_reference + ' already record a token and sit in the Live tab as the reference lane, and ' + A.excluded_pretoken + ' pre-token products are excluded by the watchlist product rule (' + A.excluded_product_category + ' product categories, ' + A.excluded_versioned_name + ' versioned names, ' + A.excluded_product_word + ' wrapped or staked names, ' + A.excluded_exchange_prefix + ' exchange names), so wrapped or staked products of traded tokens never pose as launches.')));
   }
 
   function eq(label, value) {
     return el('div', null, el('span', { text: label }), el('b', { text: value }));
+  }
+  function peerTableEl(figs) {
+    var head = el('tr', null, th('Peer'), th('TVL'), th('Market cap'), th('Mcap / TVL'));
+    var body = el('tbody', null, figs.map(function (f) {
+      return el('tr', { 'class': 'norow' },
+        el('td', { text: f.name }),
+        el('td', { 'class': 'num', text: fmtUsd(f.tvl_usd) }),
+        el('td', { 'class': 'num', text: fmtUsd(f.mcap_usd) }),
+        el('td', { 'class': 'num', text: f.multiple.toFixed(4) + 'x' }));
+    }));
+    return el('div', { 'class': 'table-wrap peers-wrap' }, el('table', { 'class': 'peers' }, el('thead', null, head), body));
   }
   function openDetail(slug) {
     var r = bySlug[slug];
@@ -309,6 +396,8 @@
         el('span', { 'class': 'sub', text: (r.category || 'Uncategorised') + ' · ' + (r.chains.join(', ') || 'chain unreported') })),
       el('button', { 'class': 'close', onclick: closeDetail, text: 'Close' })));
     var catRows = rows.filter(function (x) { return x.category === r.category; });
+    var catFigs = TERMS.peer ? DATA.peer_figures.by_category[r.category || ''] : undefined;
+    var figs = catFigs || DATA.peer_figures.global;
     var catRank = catRows.filter(function (x) { return x.implied_value_usd > r.implied_value_usd; }).length + 1;
     var momNote = r.momentum_reporters >= M.momentum_min_reporters
       ? 'category median 7d ' + fmtPct(r.category_momentum_pct) + ' across ' + r.momentum_reporters + ' reporting protocols'
@@ -317,7 +406,7 @@
       el('h3', { text: 'Implied value ' + fmtUsd(r.implied_value_usd) }),
       el('div', { 'class': 'equation' },
         eq('TVL (snapshot)', fmtUsd(r.tvl_usd)),
-        eq(TERMS.peer ? 'Peer multiple (' + r.peer_count + ' priced peers)' : 'Global median multiple (category anchor dropped by validation)', p.peer.toFixed(4) + 'x'),
+        eq(TERMS.peer ? 'Peer multiple (' + r.peer_count + ' priced peers, ' + CENTRE[E.estimator] + ')' : 'Global ' + CENTRE[E.estimator] + ' multiple (category anchor dropped by validation)', p.peer.toFixed(4) + 'x'),
         eq('Growth (7d ' + fmtPct(r.change_7d) + ')' + (TERMS.growth ? '' : ' \u2014 dropped by validation'), p.growth.toFixed(4) + 'x'),
         eq('Maturity (age ' + fmtAge(r.age_days) + ')' + (TERMS.maturity ? '' : ' \u2014 dropped by validation'), p.maturity.toFixed(4) + 'x'),
         eq('Breadth (' + r.chains.length + ' chains)' + (TERMS.breadth ? '' : ' \u2014 dropped by validation'), p.breadth.toFixed(4) + 'x'),
@@ -327,9 +416,10 @@
         eq('Launch odds (estimate, ' + r.odds_band + ')', (r.launch_odds * 100).toFixed(1) + '%'),
         eq('Expected value (implied x odds)', fmtUsd(r.expected_value_usd)),
         eq('Confidence', r.confidence + ' (' + r.confidence_score + '/8)')),
-      el('p', { 'class': 'sub', text: 'Peer set behind the multiple (' + r.peer_names.length + ' priced peer' + (r.peer_names.length === 1 ? '' : 's') + '): ' + r.peer_names.slice(0, 15).join(', ') + (r.peer_names.length > 15 ? ' \u2026 and ' + (r.peer_names.length - 15) + ' more' : '') + '.' }),
+      el('h4', { text: 'Peer set behind the multiple (' + figs.length + ' priced peer' + (figs.length === 1 ? '' : 's') + ', each peer\u2019s own figures)' }),
+      peerTableEl(figs),
       el('p', { 'class': 'sub', text: 'Within ' + (r.category || 'Uncategorised') + ': #' + catRank + ' of ' + catRows.length + ' by implied value · ' + momNote + '.' }),
-      el('p', { 'class': 'sub', text: 'Context only, not in the value: category momentum ' + p.momentum.toFixed(4) + 'x and growth depth factor ' + p.depth + ' at this TVL. Radar-5 states both figures and multiplies neither.' }),
+      el('p', { 'class': 'sub', text: 'Context only, not in the value: category momentum ' + p.momentum.toFixed(4) + 'x and growth depth factor ' + p.depth + ' at this TVL. Radar-6 states both figures and multiplies neither.' }),
       el('p', { 'class': 'sub', text: 'Model check: this board\u2019s model scored leave-one-out x' + V.board_loo_multiple.toFixed(2) + ' \u00b7 walk-forward x' + V.board_wf_multiple.toFixed(2) + ' held-out on the snapshot\u2019s ' + V.fit_peers + ' priced peers' + (droppedTerms().length ? '; dropped by that validation: ' + droppedTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') : '') + '. Launch odds are estimates (Brier ' + DATA.odds.brier_model.toFixed(4) + ' vs base rate ' + DATA.odds.brier_base.toFixed(4) + ', held-out).' }),
       el('p', { 'class': 'thesis', text: r.thesis })));
     var F = DATA.farm_constants;
@@ -383,14 +473,15 @@
         fact(String(highCount), 'high-confidence rows'))),
     el('section', { 'class': 'formula-strip' },
       el('p', { 'class': 'formula', text: formulaText().replace('implied', 'Implied value') }),
-      el('p', { 'class': 'sub', text: 'Held-out validation on the snapshot\u2019s ' + V.fit_peers + ' priced peers: leave-one-out x' + V.board_loo_multiple.toFixed(2) + ' \u00b7 walk-forward x' + V.board_wf_multiple.toFixed(2) + ' for the board\u2019s model. Kept: ' + (keptTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') || 'none') + (droppedTerms().length ? '. Dropped (both runs preferred the model without them): ' + droppedTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') : '') + '.' }),
-      el('p', { 'class': 'sub', text: 'Each row also carries an implied range: its TVL run through the category peers\u2019 25th\u201375th percentile multiples, everything else held fixed. Protocols whose token already trades are the measuring stick for every multiple \u2014 they sit in the Live tab and are never ranked.' })),
+      el('p', { 'class': 'sub', text: 'Held-out validation on the snapshot\u2019s ' + V.fit_peers + ' priced peers: leave-one-out x' + V.board_loo_multiple.toFixed(2) + ' \u00b7 walk-forward x' + V.board_wf_multiple.toFixed(2) + ' for the board\u2019s model. Kept: ' + (keptTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') || 'none') + (droppedTerms().length ? '. Dropped (both runs preferred the model without them): ' + droppedTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') : '') + '.' + estimatorSummary() }),
+      el('p', { 'class': 'sub', text: 'Each row also carries an implied range: its TVL run through the category peers\u2019 25th\u201375th percentile multiples, everything else held fixed. Held-out coverage, measured leave-one-out: ' + E.range_coverage_pct.toFixed(1) + '% of the ' + E.range_coverage_tested + ' priced peers\u2019 actual market caps fell inside the range the board would have shown them. Protocols whose token already trades are the measuring stick for every multiple \u2014 they sit in the Live tab and are never ranked.' })),
     el('section', { 'class': 'formula-strip accounting' },
       el('p', { 'class': 'formula', text: 'Accounting: ' + DATA.accounting.snapshot_total + ' / ' + DATA.accounting.snapshot_total + ' protocols accounted for' }),
       el('p', { 'class': 'sub', text: DATA.accounting.ranked + ' ranked on this board \u00b7 ' + DATA.accounting.live_reference + ' already record a token (reference lane, top ' + DATA.live_size + ' by market cap in the Live tab) \u00b7 ' + DATA.accounting.excluded_pretoken + ' pre-token products excluded (' + DATA.accounting.excluded_product_category + ' product categories, ' + DATA.accounting.excluded_versioned_name + ' versioned names, ' + DATA.accounting.excluded_product_word + ' wrapped or staked names, ' + DATA.accounting.excluded_exchange_prefix + ' exchange names). Watchlist coverage ' + DATA.accounting.watchlist_covered + ' / ' + DATA.accounting.watchlist_size + '.' }),
-      el('p', { 'class': 'sub', text: 'Self-check: this page re-derived ' + sampleRows.length + ' of ' + DATA.board_size + ' rows in your browser from their own stored figures \u2014 ' + sampleImpliedMatches + ' of ' + sampleRows.length + ' implied values and ' + sampleExpectedMatches + ' of ' + sampleRows.length + ' expected values match board.json exactly. Every detail view re-derives its own row the same way.' })),
+      el('p', { 'class': 'sub', text: 'Self-check: this page re-derived all ' + rows.length + ' ranked rows in your browser from their own stored figures \u2014 ' + fullImpliedMatches + ' of ' + rows.length + ' implied values and ' + fullExpectedMatches + ' of ' + rows.length + ' expected values match board.json exactly. Every detail view re-derives its own row the same way.' })),
     controls(),
     el('div', { 'class': 'panel', id: 'panel' }),
+    compareSection(),
     el('section', { 'class': 'howto' },
       el('h2', { text: 'How to read this board' }),
       el('p', { text: 'Implied value is what a protocol\u2019s token would be worth if it priced like its tokenised category peers per dollar of TVL' + adjPhrase() + '. It is a claim built from this snapshot\u2019s figures, not a prediction that a token will be issued.' }),
@@ -404,4 +495,5 @@
   app.appendChild(detail);
   app.removeAttribute('aria-busy');
   renderTable();
+  renderCompare();
 })();
