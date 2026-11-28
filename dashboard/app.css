@@ -84,6 +84,10 @@ thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
 .formula-strip { border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); padding: var(--step-3) var(--step-4); margin-bottom: var(--step-4); display: grid; gap: var(--step-1); }
 .formula-strip .formula { color: var(--ink); }
 .formula-strip .sub { max-width: 110ch; }
+.howto { border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); padding: var(--step-3) var(--step-4); margin-bottom: var(--step-4); display: grid; gap: var(--step-1); }
+.howto h2 { font-size: 15px; margin: 0 0 var(--step-1); }
+.howto p { margin: 0; color: var(--muted); font-size: 13.5px; max-width: 110ch; }
+.farm-total { font-weight: 500; margin: 0 0 var(--step-2); }
 th button { display: inline-flex; align-items: center; gap: var(--step-1); border: 0; background: none; padding: 0; color: inherit; font: inherit; }
 th button:hover { color: var(--ink); }
 tbody tr { cursor: pointer; }
