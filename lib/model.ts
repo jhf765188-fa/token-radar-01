@@ -1,4 +1,4 @@
-// The token radar's model (radar-5): one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model (radar-6): one snapshot of the protocol universe in, one ranked board out.
 //
 // The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and ranks the
 // full census of rankable pre-token protocols the snapshot carries: every protocol that records no
@@ -84,6 +84,24 @@
 //      and the deposit at which the row would flip to FARM, with the reward assumed to
 //      scale with deposit up to 4x the plan's own deposit.
 //
+// Radar-6 deepens the same three layers without moving their rules:
+//
+//   10. Robust centre, gated. Step 1's centre is a choice, not a given: three estimators of a
+//       category's centre multiple — the plain median radar-5 shipped, a winsorised mean
+//       (ratios winsorised at the list's own 10th-90th percentile, then averaged) and a Huber
+//       location on log ratios (iteratively reweighted, MAD-scaled) — are each run through
+//       the same two held-out runs as step 7, with the board's surviving terms. A robust
+//       variant replaces the median only when it beats the median on BOTH runs; if both
+//       qualify, the one with the lower combined error is adopted. The 25th-75th percentile
+//       range of step 2 is not an estimator candidate and never changes. Every candidate's
+//       two error multiples and the adopt/reject verdict are printed on the board, so a
+//       rejected robust fit is shown with its numbers, not silently skipped.
+//   11. Range coverage, measured. The board also prints what its ranges are worth: in the
+//       leave-one-out run, the share of held-out priced peers whose actual market cap fell
+//       inside the range the board would have shown them (their category's shrunk
+//       25th-75th percentiles, fitted without them, run through their own multipliers).
+//       A range that claims to bracket peer evidence is itself held to the peer record.
+//
 // Every multiplier a row uses is stored on the row, rounded to 4 decimals, and the implied value is
 // computed from those rounded multipliers, so the dashboard recomputes the exact board number from
 // the row's own figures. Confidence is a separate, stated score (TVL depth, known age, long record,
@@ -164,7 +182,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 30;
@@ -304,6 +322,8 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   validation: ValidationResult;
+  estimator: EstimatorResult;
+  peer_figures: { global: PeerFigure[]; by_category: Record<string, PeerFigure[]> };
   odds: OddsModel;
   accounting: Accounting;
   farm_constants: typeof FARM_CONSTANTS;
@@ -376,6 +396,68 @@ export function isPricedPeer(p: SnapshotProtocol): boolean {
   return p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0;
 }
 
+/** The candidate centre estimators for a peer list's multiple: the plain median radar-5 shipped, and two robust alternatives radar-6 gates against it. */
+export type EstimatorKey = 'median' | 'winsorized' | 'huber';
+
+/** The candidates in the order the board prints them: the incumbent first, then the challengers. */
+export const ESTIMATOR_LABELS: { key: EstimatorKey; label: string }[] = [
+  { key: 'median', label: 'Category median (the radar-5 estimator)' },
+  { key: 'winsorized', label: 'Winsorised mean (ratios winsorised at the list\u2019s 10th-90th percentile)' },
+  { key: 'huber', label: 'Huber location on log ratios (iteratively reweighted, MAD-scaled)' },
+];
+
+/**
+ * The centre of a list of clamped ratios under `estimator`. The median is the incumbent.
+ * The winsorised mean clips the list at its own 10th-90th percentiles before averaging, so
+ * the tails inform the centre without ruling it. The Huber location works on log ratios:
+ * starting from the median log, each ratio is weighted by min(1, 1.345 x MAD / distance)
+ * and the weighted mean is iterated to convergence, so a scattered category's centre is
+ * pulled by its typical peers, not its extremes. All three are computed on the same clamped
+ * ratios and shrunk the same way; only the centre moves.
+ */
+function ratioLocation(values: number[], estimator: EstimatorKey): number {
+  if (estimator === 'winsorized') {
+    const lo = percentile(values, 0.1);
+    const hi = percentile(values, 0.9);
+    let sum = 0;
+    for (const v of values) sum += Math.min(hi, Math.max(lo, v));
+    return sum / values.length;
+  }
+  if (estimator === 'huber') {
+    const logs = values.map((v) => Math.log(v));
+    let m = median(logs);
+    for (let i = 0; i < 100; i++) {
+      const mad = median(logs.map((x) => Math.abs(x - m))) * 1.4826;
+      if (mad === 0) break;
+      const c = 1.345 * mad;
+      let sw = 0;
+      let swx = 0;
+      for (const x of logs) {
+        const d = Math.abs(x - m);
+        const w = d === 0 ? 1 : Math.min(1, c / d);
+        sw += w;
+        swx += w * x;
+      }
+      const next = swx / sw;
+      if (Math.abs(next - m) < 1e-12) {
+        m = next;
+        break;
+      }
+      m = next;
+    }
+    return Math.exp(m);
+  }
+  return median(values);
+}
+
+/** One priced peer's own figures, as the detail view's audit table carries them: its TVL, its market cap and the clamped multiple between them. */
+export interface PeerFigure {
+  name: string;
+  tvl_usd: number;
+  mcap_usd: number;
+  multiple: number;
+}
+
 /** The peer evidence the snapshot itself carries: clamped market-cap / TVL ratios of tokenised protocols. */
 export interface PeerTable {
   global_multiple: number;
@@ -384,7 +466,9 @@ export interface PeerTable {
   peer_protocols: number;
   /** The names of every priced peer, largest market cap first: the peer set behind a global multiple. */
   all_names: string[];
-  byCategory: Map<string, { multiple: number; count: number; p25: number; p75: number; names: string[] }>;
+  /** Every priced peer's own figures, in the same order as all_names. */
+  all_figures: PeerFigure[];
+  byCategory: Map<string, { multiple: number; count: number; p25: number; p75: number; names: string[]; figures: PeerFigure[] }>;
 }
 
 /**
@@ -395,55 +479,68 @@ export interface PeerTable {
  * prior weight, so a thin category's range leans on the market's width as its centre leans on the
  * market's centre. `only` restricts the fit to a subset of slugs and `exclude` drops slugs from
  * it: the held-out validation refits the table under both to predict peers the fit never saw.
+ * `estimator` chooses the centre the multiples are taken at (step 10 in the header): the
+ * percentiles are estimator-invariant, only the centre moves.
  */
 export function peerTable(
   snapshot: Snapshot,
   model: ModelConstants = MODEL,
-  opts: { only?: Set<string>; exclude?: Set<string> } = {},
+  opts: { only?: Set<string>; exclude?: Set<string>; estimator?: EstimatorKey } = {},
 ): PeerTable {
+  const estimator = opts.estimator ?? 'median';
   const ratiosByCategory = new Map<string, number[]>();
-  const namesByCategory = new Map<string, { name: string; mcap: number; slug: string }[]>();
+  const namesByCategory = new Map<string, { name: string; mcap: number; slug: string; tvl: number; ratio: number }[]>();
   const all: number[] = [];
-  const allNames: { name: string; mcap: number; slug: string }[] = [];
+  const allNames: { name: string; mcap: number; slug: string; tvl: number; ratio: number }[] = [];
   for (const p of snapshot.protocols) {
     if (!isPricedPeer(p)) continue;
     if (opts.only !== undefined && !opts.only.has(p.slug)) continue;
     if (opts.exclude !== undefined && opts.exclude.has(p.slug)) continue;
     const ratio = Math.min(model.ratio_cap, Math.max(model.ratio_floor, p.mcap_usd! / p.tvl_usd));
     all.push(ratio);
-    allNames.push({ name: p.name, mcap: p.mcap_usd!, slug: p.slug });
+    allNames.push({ name: p.name, mcap: p.mcap_usd!, slug: p.slug, tvl: p.tvl_usd, ratio });
     const key = p.category ?? '';
     const list = ratiosByCategory.get(key);
     if (list === undefined) ratiosByCategory.set(key, [ratio]);
     else list.push(ratio);
     const named = namesByCategory.get(key);
-    if (named === undefined) namesByCategory.set(key, [{ name: p.name, mcap: p.mcap_usd!, slug: p.slug }]);
-    else named.push({ name: p.name, mcap: p.mcap_usd!, slug: p.slug });
+    if (named === undefined) namesByCategory.set(key, [{ name: p.name, mcap: p.mcap_usd!, slug: p.slug, tvl: p.tvl_usd, ratio }]);
+    else named.push({ name: p.name, mcap: p.mcap_usd!, slug: p.slug, tvl: p.tvl_usd, ratio });
   }
   const bySize = (a: { mcap: number; slug: string }, b: { mcap: number; slug: string }): number =>
     b.mcap - a.mcap || (a.slug < b.slug ? -1 : 1);
-  const globalMed = all.length > 0 ? median(all) : 0.2;
+  const toFigure = (e: { name: string; mcap: number; tvl: number; ratio: number }): PeerFigure => ({
+    name: e.name,
+    tvl_usd: e.tvl,
+    mcap_usd: e.mcap,
+    multiple: round4(e.ratio),
+  });
+  const globalMed = all.length > 0 ? ratioLocation(all, estimator) : 0.2;
   const globalP25 = all.length > 0 ? percentile(all, 0.25) : 0.2;
   const globalP75 = all.length > 0 ? percentile(all, 0.75) : 0.2;
   const w = model.peer_prior_weight;
   const shrink = (cat: number, glob: number, n: number): number =>
     Math.exp((n * Math.log(cat) + w * Math.log(glob)) / (n + w));
-  const byCategory = new Map<string, { multiple: number; count: number; p25: number; p75: number; names: string[] }>();
+  const byCategory = new Map<string, { multiple: number; count: number; p25: number; p75: number; names: string[]; figures: PeerFigure[] }>();
   for (const [key, list] of ratiosByCategory) {
+    const sorted = (namesByCategory.get(key) ?? []).sort(bySize);
     byCategory.set(key, {
-      multiple: round4(shrink(median(list), globalMed, list.length)),
+      multiple: round4(shrink(ratioLocation(list, estimator), globalMed, list.length)),
       count: list.length,
       p25: round4(shrink(percentile(list, 0.25), globalP25, list.length)),
       p75: round4(shrink(percentile(list, 0.75), globalP75, list.length)),
-      names: (namesByCategory.get(key) ?? []).sort(bySize).map((e) => e.name),
+      names: sorted.map((e) => e.name),
+      figures: sorted.map(toFigure),
     });
   }
+  const allSorted = allNames.sort(bySize);
   return {
     global_multiple: round4(globalMed),
     global_p25: round4(globalP25),
     global_p75: round4(globalP75),
     peer_protocols: all.length,
-    all_names: allNames.sort(bySize).map((e) => e.name),
+    all_names: allSorted.map((e) => e.name),
+    all_figures: allSorted.map(toFigure),
     byCategory,
   };
 }
@@ -621,23 +718,27 @@ function errorMultiple(pairs: { predicted: number; actual: number }[]): number {
 }
 
 /**
- * Held-out validation of the value model on the snapshot's own priced peers — the protocols
- * whose market caps are the model's only ground truth. Two runs:
+ * The two held-out runs as reusable scorers, parameterised by the term set and by the centre
+ * estimator, so the term ablation (validateModel), the estimator gate (chooseEstimator) and
+ * the range coverage all judge candidates on exactly the same splits:
  *
  *   - Leave-one-out: every priced peer is predicted by the model (peer table refitted without
  *     that peer, the peer's own growth / maturity / breadth / risk taken from its own record).
  *   - Walk-forward: the dated priced peers are ordered by the listed_at date the snapshot
  *     records; the peer table is fitted on the older-listed half and tested on the
  *     newer-listed half. listed_at is the only time order the snapshot honestly carries, so
- *     it is the order used, and the fit/test counts are printed with the result.
- *
- * Each adjustment term is ablated in turn (neutralised everywhere) under both runs. A term
- * is dropped only when BOTH runs independently prefer the model without it — at 128 and 47
- * test peers, a single run's preference is within noise of a coin flip, so a split verdict
- * keeps the term and says so. The result carries the surviving term set and the full model's
- * and the board model's error multiples.
+ *     it is the order used, and the fit/test counts are carried on the result.
  */
-export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL): ValidationResult {
+export interface ValidationRuns {
+  looFor: (terms: ModelTerms, estimator: EstimatorKey) => number;
+  wfFor: (terms: ModelTerms, estimator: EstimatorKey) => number;
+  fitPeers: number;
+  wfFitPeers: number;
+  wfTestPeers: number;
+}
+
+/** Build the two held-out run scorers for a snapshot. */
+export function validationRuns(snapshot: Snapshot, model: ModelConstants = MODEL): ValidationRuns {
   const momentum = momentumTable(snapshot);
   const peers = snapshot.protocols.filter(isPricedPeer);
   const dated = peers
@@ -647,19 +748,19 @@ export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL)
   const fitSet = new Set(dated.slice(0, half).map((p) => p.slug));
   const testPeers = dated.slice(half);
   const wfTableCache = new Map<string, PeerTable>();
-  const looFor = (terms: ModelTerms): number => {
+  const looFor = (terms: ModelTerms, estimator: EstimatorKey): number => {
     const pairs: { predicted: number; actual: number }[] = [];
     for (const p of peers) {
-      const table = peerTable(snapshot, model, { exclude: new Set([p.slug]) });
+      const table = peerTable(snapshot, model, { exclude: new Set([p.slug]), estimator });
       pairs.push({ predicted: impliedValue(p, snapshot.as_of, model, table, momentum, terms).implied, actual: p.mcap_usd! });
     }
     return errorMultiple(pairs);
   };
-  const wfFor = (terms: ModelTerms): number => {
-    const key = TERM_LABELS.map((t) => (terms[t.key] ? '1' : '0')).join('');
+  const wfFor = (terms: ModelTerms, estimator: EstimatorKey): number => {
+    const key = `${TERM_LABELS.map((t) => (terms[t.key] ? '1' : '0')).join('')}:${estimator}`;
     let table = wfTableCache.get(key);
     if (table === undefined) {
-      table = peerTable(snapshot, model, { only: fitSet });
+      table = peerTable(snapshot, model, { only: fitSet, estimator });
       wfTableCache.set(key, table);
     }
     const pairs = testPeers.map((p) => ({
@@ -668,9 +769,27 @@ export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL)
     }));
     return errorMultiple(pairs);
   };
+  return { looFor, wfFor, fitPeers: peers.length, wfFitPeers: fitSet.size, wfTestPeers: testPeers.length };
+}
+
+/**
+ * Held-out validation of the value model on the snapshot's own priced peers — the protocols
+ * whose market caps are the model's only ground truth. The term ablation runs under the
+ * incumbent median estimator: each adjustment term is ablated in turn (neutralised
+ * everywhere) under both runs of validationRuns. A term is dropped only when BOTH runs
+ * independently prefer the model without it — at 128 and 47 test peers, a single run's
+ * preference is within noise of a coin flip, so a split verdict keeps the term and says so.
+ * The result carries the surviving term set and the full model's and the board model's
+ * error multiples.
+ */
+export function validateModel(
+  snapshot: Snapshot,
+  model: ModelConstants = MODEL,
+  runs: ValidationRuns = validationRuns(snapshot, model),
+): ValidationResult {
   const variants = new Map<string, { loo: number; wf: number }>();
   const run = (name: string, terms: ModelTerms): void => {
-    variants.set(name, { loo: looFor(terms), wf: wfFor(terms) });
+    variants.set(name, { loo: runs.looFor(terms, 'median'), wf: runs.wfFor(terms, 'median') });
   };
   run('full', ALL_TERMS);
   for (const t of TERM_LABELS) run(t.key, { ...ALL_TERMS, [t.key]: false });
@@ -692,15 +811,124 @@ export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL)
   });
   run('board', terms);
   return {
-    fit_peers: peers.length,
+    fit_peers: runs.fitPeers,
     loo_multiple: round2(variants.get('full')!.loo),
     wf_multiple: round2(variants.get('full')!.wf),
     board_loo_multiple: round2(variants.get('board')!.loo),
     board_wf_multiple: round2(variants.get('board')!.wf),
-    wf_fit_peers: fitSet.size,
-    wf_test_peers: testPeers.length,
+    wf_fit_peers: runs.wfFitPeers,
+    wf_test_peers: runs.wfTestPeers,
     terms,
     verdicts,
+  };
+}
+
+// ------------------------------------------------------------ robust centre, gated
+
+/** One centre estimator's held-out record under the board's surviving terms, and its verdict. */
+export interface EstimatorVerdict {
+  key: EstimatorKey;
+  label: string;
+  loo_multiple: number;
+  wf_multiple: number;
+  adopted: boolean;
+  note: string;
+}
+
+/** The estimator gate's printed result: which centre the board uses, every candidate's record, and the measured range coverage. */
+export interface EstimatorResult {
+  estimator: EstimatorKey;
+  verdicts: EstimatorVerdict[];
+  range_coverage_pct: number;
+  range_coverage_hits: number;
+  range_coverage_tested: number;
+}
+
+/**
+ * The robust-centre gate. Each candidate estimator is scored with the board's surviving
+ * terms on the same two held-out runs the term ablation used. A robust variant replaces
+ * the median only when it beats the median on BOTH runs — the same unanimity rule as the
+ * terms, for the same reason: at these peer counts one run's preference is noise. When
+ * both challengers qualify, the one with the lower combined error (the product of its two
+ * multiples) is adopted. Every candidate's verdict states its outcome in those terms, so
+ * a rejected fit is printed with the numbers that rejected it.
+ */
+export function chooseEstimator(
+  snapshot: Snapshot,
+  model: ModelConstants,
+  terms: ModelTerms,
+  runs: ValidationRuns,
+): { estimator: EstimatorKey; verdicts: EstimatorVerdict[] } {
+  const scores = ESTIMATOR_LABELS.map(({ key, label }) => ({
+    key,
+    label,
+    loo: runs.looFor(terms, key),
+    wf: runs.wfFor(terms, key),
+  }));
+  const base = scores[0]!;
+  const qualifies = (s: { loo: number; wf: number }): boolean => s.loo < base.loo && s.wf < base.wf;
+  const challengers = scores.slice(1).filter(qualifies);
+  let adopted = base;
+  if (challengers.length > 0) {
+    challengers.sort((a, b) => a.loo * a.wf - b.loo * b.wf || (a.key < b.key ? -1 : 1));
+    adopted = challengers[0]!;
+  }
+  const verdicts: EstimatorVerdict[] = scores.map((s) => {
+    const isAdopted = s.key === adopted.key;
+    let note: string;
+    if (s.key === 'median') {
+      note = isAdopted
+        ? 'kept: neither robust variant beat it on both held-out runs'
+        : `replaced: the ${adopted.key} centre beat it on both held-out runs`;
+    } else if (isAdopted) {
+      note = 'adopted: beats the category median on both held-out runs';
+    } else if (qualifies(s)) {
+      note = 'beat the median on both runs but scored above the adopted variant, so it was not adopted';
+    } else {
+      const legs: string[] = [];
+      legs.push(s.loo < base.loo ? 'leave-one-out prefers it' : 'leave-one-out prefers the median');
+      legs.push(s.wf < base.wf ? 'walk-forward prefers it' : 'walk-forward prefers the median');
+      note = `rejected: adoption requires beating the median on both runs (${legs.join('; ')})`;
+    }
+    return {
+      key: s.key,
+      label: s.label,
+      loo_multiple: round2(s.loo),
+      wf_multiple: round2(s.wf),
+      adopted: isAdopted,
+      note,
+    };
+  });
+  return { estimator: adopted.key, verdicts };
+}
+
+/**
+ * The measured coverage of the board's implied range, leave-one-out: every priced peer is
+ * shown the range the board would have shown it — its category's shrunk 25th-75th
+ * percentile multiples from a peer table fitted without it, under the board's adopted
+ * estimator and surviving terms, run through its own multipliers — and the run counts how
+ * many peers' actual market caps fall inside that range. The 25th-75th band is the width
+ * of the peer evidence, not a confidence interval; this is the board stating, from the
+ * same held-out record, how often that width actually bracketed the truth.
+ */
+export function rangeCoverage(
+  snapshot: Snapshot,
+  model: ModelConstants,
+  terms: ModelTerms,
+  estimator: EstimatorKey,
+): { pct: number; hits: number; tested: number } {
+  const momentum = momentumTable(snapshot);
+  const peers = snapshot.protocols.filter(isPricedPeer);
+  let hits = 0;
+  for (const p of peers) {
+    const table = peerTable(snapshot, model, { exclude: new Set([p.slug]), estimator });
+    const v = impliedValue(p, snapshot.as_of, model, table, momentum, terms);
+    if (p.mcap_usd! >= v.rangeLow && p.mcap_usd! <= v.rangeHigh) hits++;
+  }
+  return {
+    pct: peers.length > 0 ? Math.round((hits / peers.length) * 1000) / 10 : 0,
+    hits,
+    tested: peers.length,
   };
 }
 
@@ -1005,14 +1233,16 @@ function thesisFor(
   tier: Confidence,
   extra: { oddsRate: number; oddsBandLabel: string; expected: number; farm: FarmMath },
   terms: ModelTerms = ALL_TERMS,
+  estimator: EstimatorKey = 'median',
 ): string {
   const cat = p.category ?? 'uncategorised';
+  const centre = estimator === 'median' ? 'median' : estimator === 'winsorized' ? 'winsorised mean' : 'Huber location';
   const catEntry = peers.byCategory.get(p.category ?? '');
   const peerText = terms.peer && catEntry !== undefined
-    ? `${cat} peer multiple ${v.peerMult}x from ${catEntry.count} tokenised ${cat} protocol${catEntry.count === 1 ? '' : 's'} in this snapshot, shrunk toward the global median ${peers.global_multiple}x`
+    ? `${cat} peer multiple ${v.peerMult}x from ${catEntry.count} tokenised ${cat} protocol${catEntry.count === 1 ? '' : 's'} in this snapshot, shrunk toward the global ${centre} ${peers.global_multiple}x`
     : !terms.peer
-      ? `the global median multiple ${peers.global_multiple}x from all ${peers.peer_protocols} priced peers (held-out validation dropped the category anchor for this board)`
-      : `no tokenised ${cat} peer in this snapshot, so the global median multiple ${peers.global_multiple}x from all ${peers.peer_protocols} priced peers applies`;
+      ? `the global ${centre} multiple ${peers.global_multiple}x from all ${peers.peer_protocols} priced peers (held-out validation dropped the category anchor for this board)`
+      : `no tokenised ${cat} peer in this snapshot, so the global ${centre} multiple ${peers.global_multiple}x from all ${peers.peer_protocols} priced peers applies`;
   const ageText = v.age === null ? 'listing age unreported (365 days assumed)' : `tracked ${v.age} days with no token recorded`;
   const momText = v.momentumReporters >= MODEL.momentum_min_reporters
     ? `category momentum would be ${v.momentumMult}x (the ${cat} median 7d move is ${v.momentumPct > 0 ? '+' : ''}${v.momentumPct}% across ${v.momentumReporters} reporting protocols)`
@@ -1029,8 +1259,9 @@ export function buildBoard(
   model: ModelConstants = MODEL,
   terms: ModelTerms = ALL_TERMS,
   odds: OddsModel = buildOddsModel(snapshot),
+  estimator: EstimatorKey = 'median',
 ): BoardRow[] {
-  const peers = peerTable(snapshot, model);
+  const peers = peerTable(snapshot, model, { estimator });
   const momentum = momentumTable(snapshot);
   const watch = new Set(snapshot.watchlist);
   const chosen = new Map<string, SnapshotProtocol>();
@@ -1081,7 +1312,7 @@ export function buildBoard(
       oddsBandLabel: s.o.band_label,
       expected: s.expected,
       farm: s.farm,
-    }, terms) + droppedNote,
+    }, terms, estimator) + droppedNote,
     launch_odds: s.o.rate,
     odds_band: s.o.band_label,
     expected_value_usd: s.expected,
@@ -1366,12 +1597,31 @@ export function radarRow(row: BoardRow, peers: PeerTable, terms: ModelTerms): Ra
 
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
-  const validation = validateModel(snapshot, model);
+  const runs = validationRuns(snapshot, model);
+  const validation = validateModel(snapshot, model, runs);
+  const gate = chooseEstimator(snapshot, model, validation.terms, runs);
+  const coverage = rangeCoverage(snapshot, model, validation.terms, gate.estimator);
+  const estimator: EstimatorResult = {
+    estimator: gate.estimator,
+    verdicts: gate.verdicts,
+    range_coverage_pct: coverage.pct,
+    range_coverage_hits: coverage.hits,
+    range_coverage_tested: coverage.tested,
+  };
+  // The board model's printed error multiples are the adopted centre's: when the gate
+  // replaces the median, the surviving-term scores under the median are not the board's.
+  const adoptedVerdict = gate.verdicts.find((v) => v.adopted);
+  if (adoptedVerdict !== undefined && gate.estimator !== 'median') {
+    validation.board_loo_multiple = adoptedVerdict.loo_multiple;
+    validation.board_wf_multiple = adoptedVerdict.wf_multiple;
+  }
   const odds = buildOddsModel(snapshot);
-  const board = buildBoard(snapshot, model, validation.terms, odds);
+  const board = buildBoard(snapshot, model, validation.terms, odds, gate.estimator);
   const live = liveRows(snapshot);
-  const peers = peerTable(snapshot, model);
+  const peers = peerTable(snapshot, model, { estimator: gate.estimator });
   const early = board.filter((r) => !r.watchlist).length;
+  const byCategoryFigures: Record<string, PeerFigure[]> = {};
+  for (const [key, entry] of peers.byCategory) byCategoryFigures[key] = entry.figures;
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -1385,6 +1635,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     early_size: early,
     live_size: live.length,
     validation,
+    estimator,
+    peer_figures: { global: peers.all_figures, by_category: byCategoryFigures },
     odds,
     accounting: accountingFor(snapshot, board),
     farm_constants: FARM_CONSTANTS,
