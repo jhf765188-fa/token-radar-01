@@ -1,4 +1,4 @@
-// Token Radar (model radar-6): a plain static dashboard. It reads window.RADAR (written beside
+// Token Radar (model radar-7): a plain static dashboard. It reads window.RADAR (written beside
 // dashboard/ by main.ts) and renders the ranked board, filters, a per-protocol detail drawer with
 // the valuation breakdown and farm plan, a live-token reference table and the method in full.
 // No network: every byte it shows is in data.js.
@@ -250,7 +250,7 @@
     var head = el('tr', null,
       th('#'), th('Protocol'), th('Category'), th('Chains'), th('TVL'), th('7d'), th('Age'), th('Implied value'), th('Odds (est.)'), th('Expected'), th('Farm verdict'), th('Confidence'));
     var body = el('tbody', null, list.map(function (r) { return boardRow(r); }));
-    panel.appendChild(el('div', { 'class': 'table-wrap' }, el('table', null, el('thead', null, head), body)));
+    panel.appendChild(el('div', { 'class': 'table-wrap' }, el('table', { 'class': 'board-table' }, el('thead', null, head), body)));
   }
   function th(text) { return el('th', { text: text }); }
 
@@ -471,16 +471,16 @@
         fact(String(DATA.peer_protocols), 'tokenised peers priced'),
         fact(String(farmCount), 'FARM verdicts'),
         fact(String(highCount), 'high-confidence rows'))),
-    el('section', { 'class': 'formula-strip' },
+    el('section', { 'class': 'formula-strip compact' },
       el('p', { 'class': 'formula', text: formulaText().replace('implied', 'Implied value') }),
-      el('p', { 'class': 'sub', text: 'Held-out validation on the snapshot\u2019s ' + V.fit_peers + ' priced peers: leave-one-out x' + V.board_loo_multiple.toFixed(2) + ' \u00b7 walk-forward x' + V.board_wf_multiple.toFixed(2) + ' for the board\u2019s model. Kept: ' + (keptTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') || 'none') + (droppedTerms().length ? '. Dropped (both runs preferred the model without them): ' + droppedTerms().map(function (k) { return TERM_SHORT[k]; }).join(', ') : '') + '.' + estimatorSummary() }),
-      el('p', { 'class': 'sub', text: 'Each row also carries an implied range: its TVL run through the category peers\u2019 25th\u201375th percentile multiples, everything else held fixed. Held-out coverage, measured leave-one-out: ' + E.range_coverage_pct.toFixed(1) + '% of the ' + E.range_coverage_tested + ' priced peers\u2019 actual market caps fell inside the range the board would have shown them. Protocols whose token already trades are the measuring stick for every multiple \u2014 they sit in the Live tab and are never ranked.' })),
-    el('section', { 'class': 'formula-strip accounting' },
+      el('p', { 'class': 'sub', text: 'Held-out validation on the snapshot\u2019s ' + V.fit_peers + ' priced peers: leave-one-out x' + V.board_loo_multiple.toFixed(2) + ' \u00b7 walk-forward x' + V.board_wf_multiple.toFixed(2) + ' for the board\u2019s model \u2014 full comparison in the method section below.' }),
+      el('p', { 'class': 'sub', text: 'Implied range: TVL through the category peers\u2019 25th\u201375th percentile multiples \u00b7 held-out coverage ' + E.range_coverage_pct.toFixed(1) + '% of the ' + E.range_coverage_tested + ' priced peers (leave-one-out).' })),
+    controls(),
+    el('div', { 'class': 'panel', id: 'panel' }),
+    el('section', { 'class': 'formula-strip accounting below' },
       el('p', { 'class': 'formula', text: 'Accounting: ' + DATA.accounting.snapshot_total + ' / ' + DATA.accounting.snapshot_total + ' protocols accounted for' }),
       el('p', { 'class': 'sub', text: DATA.accounting.ranked + ' ranked on this board \u00b7 ' + DATA.accounting.live_reference + ' already record a token (reference lane, top ' + DATA.live_size + ' by market cap in the Live tab) \u00b7 ' + DATA.accounting.excluded_pretoken + ' pre-token products excluded (' + DATA.accounting.excluded_product_category + ' product categories, ' + DATA.accounting.excluded_versioned_name + ' versioned names, ' + DATA.accounting.excluded_product_word + ' wrapped or staked names, ' + DATA.accounting.excluded_exchange_prefix + ' exchange names). Watchlist coverage ' + DATA.accounting.watchlist_covered + ' / ' + DATA.accounting.watchlist_size + '.' }),
       el('p', { 'class': 'sub', text: 'Self-check: this page re-derived all ' + rows.length + ' ranked rows in your browser from their own stored figures \u2014 ' + fullImpliedMatches + ' of ' + rows.length + ' implied values and ' + fullExpectedMatches + ' of ' + rows.length + ' expected values match board.json exactly. Every detail view re-derives its own row the same way.' })),
-    controls(),
-    el('div', { 'class': 'panel', id: 'panel' }),
     compareSection(),
     el('section', { 'class': 'howto' },
       el('h2', { text: 'How to read this board' }),
